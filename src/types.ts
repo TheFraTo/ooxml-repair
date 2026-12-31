@@ -27,7 +27,7 @@ export interface Limits {
   maxEntries?: number;
   /** Most bytes the archive may unpack to. Default 512 MiB. */
   maxTotalBytes?: number;
-  /** Most XML nodes in the whole package. Default 8 000 000. */
+  /** Most XML nodes in the whole package. Default 8 000 000, or fewer when Node has less than 4 GB of heap. */
   maxNodes?: number;
   /** Deepest XML nesting. Default 1000. */
   maxDepth?: number;

@@ -1,3 +1,4 @@
+import { defaultMaxNodes } from '../src/xml.js';
 import { describe, expect, test } from 'vitest';
 import { parseXml, serializeXml, XmlLimitError } from '../src/xml.js';
 
@@ -114,4 +115,10 @@ describe('hostile XML', () => {
   test('a document without any element is an error', () => {
     expect(() => parseXml('hello')).toThrow(/no root element/);
   });
+});
+
+test('the default limit fits the memory Node may use', () => {
+  expect(defaultMaxNodes(2 * 1024 ** 3)).toBe(4 * 1024 ** 2);
+  expect(defaultMaxNodes(512 * 1024 ** 2)).toBe(1024 ** 2);
+  expect(defaultMaxNodes(64 * 1024 ** 3)).toBe(8_000_000);
 });

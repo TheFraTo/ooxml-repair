@@ -1,3 +1,4 @@
+import { getHeapStatistics } from 'node:v8';
 import { HTML_ENTITIES } from './html-entities.js';
 import { KNOWN_PREFIXES } from './namespaces.js';
 
@@ -31,7 +32,10 @@ export interface XmlLimits {
 /** Far more than Office ever writes. Attributes are looked up one after the other. */
 const MAX_ATTRIBUTES = 1000;
 
-export const DEFAULT_XML_LIMITS: XmlLimits = { maxDepth: 1000, maxNodes: 8_000_000 };
+/** A node takes up to half a kilobyte while a file is repaired. Running out of memory would end the whole process. */
+export const defaultMaxNodes = (heapLimit: number): number => Math.min(8_000_000, Math.floor(heapLimit / 512));
+
+export const DEFAULT_XML_LIMITS: XmlLimits = { maxDepth: 1000, maxNodes: defaultMaxNodes(getHeapStatistics().heap_size_limit) };
 
 export type XmlProblemCode =
   | 'unescaped-ampersand' | 'unescaped-less-than' | 'html-entity' | 'invalid-character' | 'duplicate-attribute'

@@ -1,7 +1,7 @@
 import { KNOWN_PREFIXES, NS } from './namespaces.js';
 import type { Format, Limits, Severity } from './types.js';
 import {
-  childElements, createElement, get, insertChild, parseXml, serializeXml, setAttribute, XmlLimitError,
+  childElements, createElement, get, insertChild, parseXml, serializeXml, setAttribute, DEFAULT_XML_LIMITS, XmlLimitError,
   type XmlDocument, type XmlElement, type XmlLimits,
 } from './xml.js';
 import { inflateEntry, readZip, writeZip, ZipError, type ZipEntry, type ZipLimits, type ZipSource } from './zip.js';
@@ -155,7 +155,7 @@ export class OoxmlPackage {
     const zipLimits: Partial<ZipLimits> = {};
     if (limits.maxEntries !== undefined) zipLimits.maxEntries = limits.maxEntries;
     if (limits.maxTotalBytes !== undefined) zipLimits.maxTotalBytes = limits.maxTotalBytes;
-    this.nodeBudget = limits.maxNodes ?? 8_000_000;
+    this.nodeBudget = limits.maxNodes ?? DEFAULT_XML_LIMITS.maxNodes;
     this.xmlLimits = limits.maxDepth === undefined ? {} : { maxDepth: limits.maxDepth };
     this.loadEntries(readZip(bytes, zipLimits).entries);
 
