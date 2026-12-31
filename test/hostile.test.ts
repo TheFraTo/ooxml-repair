@@ -29,6 +29,35 @@ const CASES: [string, string, (f: Files) => void][] = [
   }],
   ['prefixes that are not declared', 'docx', (f) => swap(f, 'word/document.xml', '<w:body>',
     `<w:body xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="${Array.from({ length: N }, (_, i) => `q${i}`).join(' ')}">`)],
+  ['relationship ids to rename', 'python-docx.docx', (f) => {
+    swap(f, 'word/_rels/document.xml.rels', '</Relationships>',
+      `${Array.from({ length: N / 4 }, (_, i) => `<Relationship Id="${i}" Type="${R}/hyperlink" Target="https://example.com/${i}" TargetMode="External"/>`).join('')}</Relationships>`);
+    swap(f, 'word/document.xml', '<w:body>', `<w:body>${'<w:p/>'.repeat(4 * N)}`);
+  }],
+  ['sheets without a relationship', 'openpyxl.xlsx', (f) => swap(f, 'xl/workbook.xml', '</sheets>',
+    `${Array.from({ length: N }, (_, i) => `<sheet xmlns:r="${R}" name="s${i}" sheetId="${i + 5}" r:id="q${i}"/>`).join('')}</sheets>`)],
+  ['a table without a grid', 'python-pptx.pptx', (f) => swap(f, SLIDE, '</p:spTree>', `<a:tbl><a:tblGrid/><a:tr h="1">${'<a:tc/>'.repeat(N)}</a:tr></a:tbl></p:spTree>`)],
+  ['parts that all lack a relationship', 'python-docx.docx', (f) => {
+    for (let i = 0; i < 3000; i++) f[`word/x/header${i}.xml`] = `<w:x xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${R}"><w:headerReference r:id="q"/></w:x>`;
+  }],
+  ['one long text in many table headers', 'openpyxl.xlsx', (f) => {
+    const columns = Array.from({ length: 800 }, (_, i) => (i < 26 ? '' : i < 702 ? String.fromCharCode(64 + Math.floor(i / 26)) : `A${String.fromCharCode(65 + Math.floor((i - 702) / 26))}`) + String.fromCharCode(65 + (i % 26)));
+    f['xl/sharedStrings.xml'] = `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>${'z'.repeat(200_000)}</t></si></sst>`;
+    swap(f, 'xl/_rels/workbook.xml.rels', '</Relationships>', `<Relationship Id="rS" Type="${R}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`);
+    swap(f, 'xl/worksheets/sheet1.xml', /<row r="1">.*?<\/row>/, `<row r="1">${columns.map((c) => `<c r="${c}1" t="s"><v>0</v></c>`).join('')}</row>`);
+    swap(f, 'xl/tables/table1.xml', /ref="A1:C4"/g, `ref="A1:${columns.at(-1)}4"`);
+    swap(f, 'xl/tables/table1.xml', /<tableColumns.*<\/tableColumns>/, `<tableColumns count="800">${columns.map((c, i) => `<tableColumn id="${i + 1}" name="${c}"/>`).join('')}</tableColumns>`);
+  }],
+  ['bytes that are not UTF-8', 'python-docx.docx', (f) => { f['customXml/item1.xml'] = Buffer.concat([Buffer.from('<a>'), Buffer.alloc(4_000_000, Buffer.from([0xc3, 0x20])), Buffer.from('</a>')]); }],
+  ['long digits that are no number', 'openpyxl.xlsx', (f) => swap(f, 'xl/worksheets/sheet1.xml', '<v>12</v>', `<v>${'1'.repeat(200_000)}x</v>`)],
+  ['long digits in an attribute', 'openpyxl.xlsx', (f) => swap(f, 'xl/worksheets/sheet1.xml', '<sheetData>', `<cols><col min="1" max="1" width="${'1'.repeat(200_000)}x"/></cols><sheetData>`)],
+  ['long digits in a chart', 'python-pptx.pptx', (f) => swap(f, 'ppt/charts/chart1.xml', '<c:v>19.2</c:v>', `<c:v>${'1'.repeat(200_000)}x</c:v>`)],
+  ['a sheet name of quotes', 'openpyxl.xlsx', (f) => swap(f, 'xl/workbook.xml', 'name="Sales"', `name="x${"'".repeat(300_000)}x"`)],
+  ['a colour of spaces', 'python-docx.docx', (f) => swap(f, 'word/document.xml', '<w:body>', `<w:body><w:p><w:r><w:rPr><w:color w:val="rgb(1${'&#32;'.repeat(300_000)}x"/></w:rPr></w:r></w:p>`)],
+  ['formulas of quotes', 'openpyxl.xlsx', (f) => {
+    swap(f, 'xl/workbook.xml', 'name="Sales"', 'name="A:B"');
+    swap(f, 'xl/worksheets/sheet1.xml', '<row r="4">', `${Array.from({ length: 100 }, (_, i) => `<c r="${String.fromCharCode(65 + (i % 26))}9"><f>${"'".repeat(32_000)}</f></c>`).join('')}<row r="4">`.replace(/^/, '<row r="3">').replace('<row r="4">', '</row><row r="4">'));
+  }],
   ['siblings to remove', 'python-docx.docx', (f) => swap(f, 'word/document.xml', '<w:sectPr', `${'<w:tbl/>'.repeat(4 * N)}<w:p/><w:sectPr`)],
 ];
 
@@ -73,6 +102,20 @@ describe('a small file cannot ask for a huge repair', () => {
     const result = repair(bytes);
     expect(result).toMatchObject({ status: 'partial', remaining: expect.arrayContaining([expect.objectContaining({ rule: 'shared-theme', fix: null })]) });
     expect(Object.values(unzip(result.output!)).reduce((sum, p) => sum + p.length, 0)).toBeLessThan(200_000_000);
+  });
+
+  test('the relationships of a theme count too', () => {
+    const bytes = damage(fixture('python-pptx.pptx'), (f) => {
+      f['ppt/theme/_rels/theme1.xml.rels'] = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><!--${'x'.repeat(1_000_000)}--></Relationships>`;
+      let more = '';
+      for (let i = 2; i < 150; i++) {
+        f[`ppt/slideMasters/slideMaster${i}.xml`] = f['ppt/slideMasters/slideMaster1.xml']!;
+        f[`ppt/slideMasters/_rels/slideMaster${i}.xml.rels`] = f['ppt/slideMasters/_rels/slideMaster1.xml.rels']!;
+        more += `<Relationship Id="m${i}" Type="${R}/slideMaster" Target="slideMasters/slideMaster${i}.xml"/>`;
+      }
+      swap(f, 'ppt/_rels/presentation.xml.rels', '</Relationships>', `${more}</Relationships>`);
+    });
+    expect(Object.values(unzip(repair(bytes).output!)).reduce((sum, p) => sum + p.length, 0)).toBeLessThan(80_000_000);
   });
 
   test('long names and values are cut in messages and paths', () => {

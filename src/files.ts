@@ -116,6 +116,9 @@ export async function diagnoseFile(path: string, options: Options = {}): Promise
  */
 export async function repairFile(path: string, options: RepairFileOptions = {}): Promise<RepairFileResult> {
   const { outputPath = defaultOutputPath(path), overwrite = false } = options;
+  if (process.platform === 'win32' && basename(outputPath).includes(':')) {
+    throw new FileError('write-failed', `"${outputPath}" is not a file name; a ":" would write into a hidden stream of another file`);
+  }
   if (await isSameFile(path, outputPath)) throw new FileError('output-is-input', 'the output would replace the original file');
   const result = repair(await read(path, options), options);
   if (!result.output) return { ...result, outputPath: null };

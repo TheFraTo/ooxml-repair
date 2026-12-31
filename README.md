@@ -37,7 +37,7 @@ deck.pptx: 2 repairs, written to deck.repaired.pptx
 | Option of `fix` | |
 | --- | --- |
 | `-o, --output <file>` | Where to write the copy. Default: `name.repaired.ext` |
-| `--lossless-only` | Skip the repairs that lose something |
+| `--lossless-only` | Skip the repairs that lose something, or that guess. Writes nothing if the XML is too broken to be read without loss |
 | `--force` | Replace the output file if it exists (never the original) |
 | `--json` | Print JSON; also for `check` |
 
@@ -123,7 +123,7 @@ const { output } = repair(bytes);
 await writeFile('deck.pptx', output ?? bytes);
 ```
 
-`diagnose` and `repair` never throw because of what is in the file. What cannot be read gives `readable: false` and one finding that says why. The types are documented in [src/types.ts](src/types.ts).
+`diagnose` and `repair` never throw because of what is in the file. What cannot be read gives `readable: false` and one finding that says why. The rule `internal-error` means a bug in this tool: please report it. The types are documented in [src/types.ts](src/types.ts).
 
 ## What it repairs
 
@@ -140,7 +140,7 @@ await writeFile('deck.pptx', output ?? bytes);
 
 ## What it does not do
 
-- **It is not Office.** The rules come from the standard, from the schema data of Microsoft's Open XML SDK and from known cases. Every repair in the test suite is confirmed by the Open XML SDK validator, but not yet by the real Word, Excel and PowerPoint. If Office still complains about a file that passes, please [open an issue](https://github.com/TheFraTo/ooxml-repair/issues).
+- **It is not Office.** The rules come from the standard, from the schema data of Microsoft's Open XML SDK and from known cases. For each kind of defect, a test checks with the validator of the Open XML SDK that the repair leaves no new error. The repairs were not yet confirmed in the real Word, Excel and PowerPoint. If Office still complains about a file that passes, please [open an issue](https://github.com/TheFraTo/ooxml-repair/issues).
 - It cannot bring back what is not in the file, such as a missing picture or the end of a truncated part.
 - It does not open old `.doc`, `.xls` and `.ppt` files or files protected by a password.
 - Files in the "Strict Open XML" variant get the package and XML checks, but not the schema checks.
@@ -167,7 +167,7 @@ Compared in December 2026.
 The input may come from anyone:
 
 - Nothing is unpacked to disk. Entries with unsafe names (`../`, `/etc/...`, `C:\...`) are left out of the repaired file.
-- The archive may unpack to 512 MiB at most, checked against what it really holds, not what it declares. Overlapping entries are refused.
+- The archive may unpack to 512 MiB at most, and every entry is checked against the size and checksum it declares. Overlapping entries are refused.
 - XML entities are never expanded and nothing is ever fetched. DOCTYPE declarations are removed.
 - Depth, attributes and number of XML nodes are limited, and so is what a repair may add. See `limits` in the options.
 - The command escapes control characters, so that a file cannot send codes to your terminal.

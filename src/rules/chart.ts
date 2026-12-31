@@ -1,8 +1,10 @@
 import { NS } from '../namespaces.js';
+import { NUMBER } from '../numbers.js';
 import type { Rule } from '../package.js';
 import { child, childElements, descendants, get, removeNode, textOf } from '../xml.js';
 
-const NUMBER = /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*$/;
+/** What Office writes for a cell that holds an error. */
+const ERROR_VALUE = /^#(?:N\/A|REF!|VALUE!|DIV\/0!|NUM!|NAME\?|NULL!|SPILL!|CALC!|GETTING_DATA)$/;
 
 export const chartValues: Rule = {
   *check(pkg) {
@@ -14,7 +16,7 @@ export const chartValues: Rule = {
           if (point.local !== 'pt') continue;
           const v = child(point, 'v');
           const text = v ? textOf(v) : '';
-          if (NUMBER.test(text)) continue;
+          if (NUMBER.test(text) || ERROR_VALUE.test(text)) continue;
           const empty = text.trim() === '';
           yield {
             rule: 'invalid-chart-value', severity: 'error', part: part.name, node: point,

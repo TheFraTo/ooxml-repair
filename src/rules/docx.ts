@@ -1,6 +1,7 @@
 import { NS } from '../namespaces.js';
 import { Numbering, type Found, type Rule } from '../package.js';
 import { attribute, childElements, createElement, descendants, get, insertChild, removeAttribute, removeNode, type XmlElement } from '../xml.js';
+import { lostPart } from './opc.js';
 
 const isW = (e: XmlElement, local: string): boolean => e.ns === NS.w && e.local === local;
 
@@ -115,17 +116,28 @@ const NOTES: Record<string, string> = { footnoteReference: 'footnote', endnoteRe
 export const missingNotes: Rule = {
   formats: ['docx'],
   *check(pkg): Iterable<Found> {
-    const ids = (kind: string): Set<string> => new Set(
-      pkg.targetsOf(pkg.mainPart, `${kind}s`).flatMap((p) => (p.xml ? childElements(p.xml.root) : []))
-        .filter((e) => e.local === kind).map((e) => get(e, 'id', NS.w) ?? ''),
-    );
-    const known: Record<string, Set<string>> = { footnote: ids('footnote'), endnote: ids('endnote'), comment: ids('comment') };
+    const idsOf = new Map<string, Set<string>>();
+    /** The notes a part can refer to: its own, as in the glossary, or those of the document. */
+    const ids = (source: string, kind: string): Set<string> => {
+      const key = `${kind} ${source}`;
+      let known = idsOf.get(key);
+      if (!known) {
+        const own = pkg.targetsOf(source, `${kind}s`);
+        const lost = source === pkg.mainPart ? lostPart(pkg, `${kind}s`) : undefined;
+        if (lost) own.push(lost);
+        known = own.length === 0 && source !== pkg.mainPart ? ids(pkg.mainPart, kind) : new Set(
+          own.flatMap((p) => (p.xml ? childElements(p.xml.root) : [])).filter((e) => e.local === kind).map((e) => get(e, 'id', NS.w) ?? ''),
+        );
+        idsOf.set(key, known);
+      }
+      return known;
+    };
     for (const { part, root } of pkg.documents()) {
       for (const e of descendants(root)) {
         const kind = e.ns === NS.w && Object.hasOwn(NOTES, e.local) ? NOTES[e.local]! : undefined;
         if (!kind) continue;
         const id = get(e, 'id', NS.w) ?? '';
-        if (known[kind]!.has(id)) continue;
+        if (ids(part.name, kind).has(id)) continue;
         yield {
           rule: 'missing-note', severity: 'error', part: part.name, node: e, message: `The text refers to ${kind} "${id}", which does not exist.`,
           fix: { description: 'Remove the reference mark.', lossless: false, apply: () => { removeNode(e); part.dirty = true; } },

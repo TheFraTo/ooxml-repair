@@ -1,18 +1,18 @@
 import { NotOfficeError, OoxmlPackage, ZipError, type Found, type Rule } from './package.js';
 import { chartAxes, chartValues } from './rules/chart.js';
 import * as docx from './rules/docx.js';
-import { contentTypes, mainRelationship, relationshipSyntax, relationshipTargets, relationshipUses } from './rules/opc.js';
+import { contentTypes, implicitParts, mainRelationship, relationshipSyntax, relationshipTargets, relationshipUses } from './rules/opc.js';
 import * as pptx from './rules/pptx.js';
 import { schema } from './rules/schema.js';
 import * as xlsx from './rules/xlsx.js';
-import { ignorable, wellFormed } from './rules/xml.js';
+import { ignorable, lostSomething, wellFormed } from './rules/xml.js';
 import type { Finding, Options, RepairOptions, RepairResult, Report } from './types.js';
 import { clip, inBatch, pathOf, XmlLimitError, type Positions } from './xml.js';
 
 /** In the order in which they repair: each one may count on those before it. */
 const RULES: Rule[] = [
   wellFormed, ignorable,
-  mainRelationship, relationshipSyntax, relationshipTargets, relationshipUses,
+  mainRelationship, relationshipSyntax, relationshipTargets, relationshipUses, implicitParts,
   pptx.sharedThemes, pptx.slideLayouts, pptx.slideIds, pptx.raggedTables, pptx.strandedAnimations, pptx.shapeIds,
   chartValues, chartAxes,
   docx.emptyTable, docx.lastParagraph, docx.missingNotes, docx.paragraphIds, docx.drawingIds,
@@ -50,14 +50,16 @@ class Collector {
 
 const applies = (rule: Rule, pkg: OoxmlPackage): boolean => !rule.formats || rule.formats.includes(pkg.format);
 
-/** Turns the reasons why a file cannot be read into a report. Anything else is a bug, and is thrown. */
+/** Turns the reasons why a file cannot be read into a report. */
 function unreadable(e: unknown): Report {
   let rule: string;
   if (e instanceof ZipError) rule = e.code;
   else if (e instanceof NotOfficeError) rule = 'not-an-office-file';
   else if (e instanceof XmlLimitError) rule = 'too-complex';
-  else throw e;
-  const finding: Finding = { rule, severity: 'error', part: '', path: null, line: null, column: null, message: e.message, fix: null };
+  else rule = 'internal-error';
+  const text = e instanceof Error ? e.message : String(e);
+  const message = rule === 'internal-error' ? `ooxml-repair failed on this file. This is a bug in ooxml-repair; please report it. (${clip(text, 200)})` : text;
+  const finding: Finding = { rule, severity: 'error', part: '', path: null, line: null, column: null, message, fix: null };
   return { ok: false, readable: false, format: null, errors: 1, warnings: 0, findings: [finding], omitted: 0, notes: [] };
 }
 
@@ -83,14 +85,17 @@ export function diagnose(bytes: Uint8Array, options: Options = {}): Report {
 
 /** Repairs what can be repaired, into a new file. The input is not changed. */
 export function repair(bytes: Uint8Array, options: RepairOptions = {}): RepairResult {
-  const { losslessOnly = false, maxFindings = DEFAULT_MAX_FINDINGS } = options;
-  let pkg: OoxmlPackage | null;
   try {
-    pkg = new OoxmlPackage(bytes, options.limits);
+    return repairPackage(bytes, options);
   } catch (e) {
     const report = unreadable(e);
     return { status: 'unrepairable', output: null, format: null, fixed: [], fixedCount: 0, remaining: report.findings, notes: report.notes };
   }
+}
+
+function repairPackage(bytes: Uint8Array, options: RepairOptions): RepairResult {
+  const { losslessOnly = false, maxFindings = DEFAULT_MAX_FINDINGS } = options;
+  let pkg: OoxmlPackage | null = new OoxmlPackage(bytes, options.limits);
   const fixed = new Collector(maxFindings);
   const untouched = (): RepairResult => {
     const report = diagnose(bytes, options);
@@ -100,8 +105,11 @@ export function repair(bytes: Uint8Array, options: RepairOptions = {}): RepairRe
     };
   };
 
-  // Reading the archive has already chosen between parts of the same name.
-  if (losslessOnly && pkg.archive.some((f) => !f.fix!.lossless)) return untouched();
+  // Reading the file has already chosen between parts of the same name, and between the readings of broken XML.
+  if (losslessOnly && (pkg.archive.some((f) => !f.fix!.lossless) || lostSomething(pkg))) {
+    const result = untouched();
+    return { ...result, notes: [...result.notes, 'Nothing was written: this file cannot be read without losing something, so no repair of it is lossless.'] };
+  }
   for (const f of pkg.archive) fixed.add(f);
 
   for (let pass = 0; pass < MAX_PASSES; pass++) {

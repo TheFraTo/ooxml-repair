@@ -44,6 +44,8 @@ export interface Part {
   /** Why the part has no `xml`, when it should. */
   xmlError: string | null;
   encodingProblem: string | null;
+  /** True when the data does not match what the archive says about it. */
+  damaged: boolean;
   dirty: boolean;
 }
 
@@ -65,6 +67,8 @@ export class NotOfficeError extends Error {}
 export const CONTENT_TYPES = '[Content_Types].xml';
 const TOP_LEVEL = /^(?:\[Content_Types\]\.xml|(?:_rels|docProps|word|xl|ppt|customXml|customUI|docMetadata|_xmlsignatures)\/.+)$/i;
 const RELS_TYPE = 'application/vnd.openxmlformats-package.relationships+xml';
+/** Longer names cannot be written into an archive once something is added to them. */
+const MAX_NAME = 4096;
 const DECLARATION = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 
 const dirOf = (name: string): string => name.slice(0, name.lastIndexOf('/') + 1);
@@ -95,6 +99,21 @@ export function relativeTarget(source: string, target: string): string {
   return [...from.slice(same).map(() => '..'), ...to.slice(same)].join('/');
 }
 
+/** The length of the UTF-8 sequence that starts at `i`, or 0 when none does. */
+function sequenceLength(bytes: Uint8Array, i: number): number {
+  const byte = bytes[i]!;
+  if (byte < 0x80) return 1;
+  const length = byte >= 0xc2 && byte < 0xe0 ? 2 : byte >= 0xe0 && byte < 0xf0 ? 3 : byte >= 0xf0 && byte < 0xf5 ? 4 : 0;
+  // These would be overlong, surrogates, or beyond the last character.
+  const lowest = byte === 0xe0 ? 0xa0 : byte === 0xf0 ? 0x90 : 0x80;
+  const highest = byte === 0xed ? 0x9f : byte === 0xf4 ? 0x8f : 0xbf;
+  for (let n = 1; n < length; n++) {
+    const next = bytes[i + n] ?? 0;
+    if (next < (n === 1 ? lowest : 0x80) || next > (n === 1 ? highest : 0xbf)) return 0;
+  }
+  return length;
+}
+
 function decodeBytes(bytes: Uint8Array): { text: string; problem: string | null } {
   const [a, b, c] = bytes;
   if (a === 0xff && b === 0xfe) return { text: new TextDecoder('utf-16le').decode(bytes), problem: null };
@@ -113,21 +132,15 @@ function decodeBytes(bytes: Uint8Array): { text: string; problem: string | null 
     problem = 'holds bytes that are not valid UTF-8';
   }
   // Keep every valid UTF-8 sequence, and read the stray bytes as Windows-1252.
-  const legacy = new TextDecoder('windows-1252');
-  const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const legacy = Array.from(new TextDecoder('windows-1252').decode(Uint8Array.from({ length: 256 }, (_, i) => i)));
   let text = '';
   let from = 0;
   const flush = (to: number): void => { if (to > from) text += Buffer.from(bytes.buffer, bytes.byteOffset + from, to - from).toString('utf8'); };
   for (let i = 0; i < bytes.length;) {
-    const byte = bytes[i]!;
-    const length = byte < 0x80 ? 1 : byte >= 0xc2 && byte < 0xe0 ? 2 : byte >= 0xe0 && byte < 0xf0 ? 3 : byte >= 0xf0 && byte < 0xf5 ? 4 : 0;
-    let valid = length === 1;
-    if (length > 1) {
-      try { strict.decode(bytes.subarray(i, i + length)); valid = i + length <= bytes.length; } catch { /* not a sequence */ }
-    }
-    if (valid) { i += length; continue; }
+    const length = sequenceLength(bytes, i);
+    if (length > 0) { i += length; continue; }
     flush(i);
-    text += legacy.decode(bytes.subarray(i, i + 1));
+    text += legacy[bytes[i]!]!;
     from = ++i;
   }
   flush(bytes.length);
@@ -188,9 +201,9 @@ export class OoxmlPackage {
       if (name.endsWith('/') && entry.size === 0) {
         if (!/(?:^|\/)\.\.?(?:\/|$)|^\/|[\u0000-\u001f]/.test(name)) { folders++; continue; }
       }
-      if (name === '' || name.startsWith('/') || /^[A-Za-z]:/.test(name) || /[\u0000-\u001f\u007f]/.test(name) ||
+      if (name === '' || Buffer.byteLength(name) > MAX_NAME || name.startsWith('/') || /^[A-Za-z]:/.test(name) || /[\u0000-\u001f\u007f]/.test(name) ||
         name.split('/').some((s) => s === '' || s === '.' || s === '..')) {
-        this.report('unsafe-part-name', 'error', entry.name, 'This name is not a valid part name, and could overwrite files when unpacked.',
+        this.report('unsafe-part-name', 'error', entry.name, 'This is not a valid part name. Names like this can overwrite files when unpacked.',
           'Leave the entry out.', true);
         continue;
       }
@@ -201,7 +214,7 @@ export class OoxmlPackage {
         this.report('duplicate-part', 'error', name, `The archive holds this part more than once${same ? '' : ', with different content'}.`,
           'Keep the last one.', same);
       }
-      this.parts.set(key, { name, entry, xml: null, xmlError: null, encodingProblem: null, dirty: false });
+      this.parts.set(key, { name, entry, xml: null, xmlError: null, encodingProblem: null, damaged: false, dirty: false });
     }
     if (separators > 0) {
       this.report('part-name-separators', 'error', '', `${separators} part name(s) use "\\" or start with "/" or "./".`, 'Write the names the standard way.', true);
@@ -238,7 +251,11 @@ export class OoxmlPackage {
 
   private loadXml(part: Part): void {
     if (part.xml || part.xmlError !== null || !part.entry) return;
-    if (extensionOf(part.name) !== 'xml' && extensionOf(part.name) !== 'rels') return;
+    if (extensionOf(part.name) !== 'xml' && extensionOf(part.name) !== 'rels') {
+      // Unpacked only to see that it can be, and that it is no larger than it says.
+      try { inflateEntry(part.entry); } catch { part.damaged = true; }
+      return;
+    }
     const data = inflateEntry(part.entry);
     const { text, problem } = decodeBytes(data);
     part.encodingProblem = problem;
@@ -283,7 +300,7 @@ export class OoxmlPackage {
   }
 
   addXmlPart(name: string, root: XmlElement): Part {
-    const part: Part = { name, entry: null, xml: { prolog: DECLARATION, root, problems: [] }, xmlError: null, encodingProblem: null, dirty: true };
+    const part: Part = { name, entry: null, xml: { prolog: DECLARATION, root, problems: [] }, xmlError: null, encodingProblem: null, damaged: false, dirty: true };
     this.parts.set(name.toLowerCase(), part);
     return part;
   }
@@ -312,7 +329,7 @@ export class OoxmlPackage {
   }
 
   freeName(like: string): string {
-    const [, stem, , ext] = /^(.*?)(\d*)(\.[^./]*)?$/.exec(like)!;
+    const [, stem, , ext] = /^(.*?)(\d*)(\.[^./]*)?$/s.exec(like)!;
     for (let n = 1; ; n++) {
       const name = `${stem}${n}${ext ?? ''}`;
       if (!this.get(name)) return name;

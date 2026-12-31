@@ -40,7 +40,8 @@ export const DEFAULT_XML_LIMITS: XmlLimits = { maxDepth: 1000, maxNodes: default
 export type XmlProblemCode =
   | 'unescaped-ampersand' | 'unescaped-less-than' | 'html-entity' | 'invalid-character' | 'duplicate-attribute'
   | 'malformed-attribute' | 'markup-in-text' | 'leading-content' | 'trailing-content' | 'unclosed-element'
-  | 'stray-end-tag' | 'truncated' | 'doctype' | 'undeclared-prefix' | 'malformed-markup';
+  | 'stray-end-tag' | 'truncated' | 'doctype' | 'undeclared-prefix' | 'malformed-markup'
+  | 'misplaced-declaration' | 'unescaped-section-end';
 
 export interface XmlProblem {
   code: XmlProblemCode;
@@ -83,6 +84,7 @@ const SPACE = /[ \t\r\n]*/y;
 const ENTITY = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{0,31}));/y;
 // Whatever may follow the quote that really ends an attribute value.
 const AFTER_VALUE = /[ \t\r\n]{0,64}(?:\/?>|\?>)|[ \t\r\n]{1,64}[\p{L}_][\p{L}\p{N}_.\-:]{0,128}[ \t\r\n]{0,64}=/uy;
+const XML_ENTITIES: ReadonlyMap<string, string> = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"]]);
 const INVALID = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 // Elements that hold text and nothing else.
 const TEXT_ONLY = new Set(['t', 'delText', 'instrText', 'delInstrText', 'v', 'f', 'formula1', 'formula2', 'oddHeader', 'oddFooter', 'definedName']);
@@ -136,6 +138,7 @@ export function parseXml(source: string, limits: Partial<XmlLimits> = {}): XmlDo
   const decode = (raw: string, offset: number, inAttribute: boolean): string => {
     let value = raw;
     if (inAttribute) value = value.replace(/[\n\t]/g, ' ');
+    else if (value.includes(']]>')) problem('unescaped-section-end', offset + value.indexOf(']]>'), '"]]>" must be written "]]&gt;"');
     if (value.includes('&')) {
       let out = '';
       let from = 0;
@@ -151,7 +154,7 @@ export function parseXml(source: string, limits: Partial<XmlLimits> = {}): XmlDo
         }
         const [whole, decimal, hex, name] = m;
         if (name !== undefined) {
-          const plain = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[name];
+          const plain = XML_ENTITIES.get(name);
           const html = plain ?? HTML_ENTITIES.get(name);
           if (html === undefined) {
             problem('unescaped-ampersand', offset + at, `"${whole}" is not an XML entity`);
@@ -424,7 +427,10 @@ export function parseXml(source: string, limits: Partial<XmlLimits> = {}): XmlDo
     } else if (c === '?' && !noInstruction) {
       const stop = text.indexOf('?>', pos + 2);
       if (stop >= 0) {
-        addRaw(text.slice(pos, stop + 2));
+        const instruction = text.slice(pos, stop + 2);
+        const isDeclaration = /^<\?xml[\s?]/i.test(instruction);
+        if (isDeclaration && (root !== null || prolog !== '')) problem('misplaced-declaration', pos, 'an XML declaration may only stand at the very beginning');
+        else addRaw(instruction);
         pos = stop + 2;
         continue;
       }

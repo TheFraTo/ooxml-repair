@@ -2,6 +2,7 @@ import { nearestHighlight, parseColor } from '../color.js';
 import { NS } from '../namespaces.js';
 import { elementIn, type Found, type Part, type Rule } from '../package.js';
 import { enumValues, keyOf, rootType, type AttributeSpec, type ElementType, type Slot } from '../schema.js';
+import { NUMBER } from '../numbers.js';
 import type { Severity } from '../types.js';
 import {
   childElements, insertChild, qualifiedName, isSameTree, removeAttribute, removeNode,
@@ -221,7 +222,6 @@ function* checkAttributes(part: Part, e: XmlElement, type: ElementType, slot: Sl
   }
 }
 
-const DECIMAL = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 const EMU: Record<string, number> = { in: 914400, cm: 360000, mm: 36000, pt: 12700, pc: 152400, pi: 152400 };
 
 function checkValue(e: XmlElement, a: XmlAttribute, spec: AttributeSpec): AttributeFix | null {
@@ -230,13 +230,17 @@ function checkValue(e: XmlElement, a: XmlAttribute, spec: AttributeSpec): Attrib
   switch (kind) {
     case 'i': return checkInteger(e, a, value, detail[0]!, detail[1]!);
     case 'd': {
-      if (DECIMAL.test(value)) return null;
+      if (NUMBER.test(value)) return null;
       const point = /^[+-]?\d+,\d+$/.test(value) ? value.replace(',', '.') : null;
-      return { rule: 'invalid-number', message: 'not a number.', value: point, lossless: point !== null };
+      return {
+        rule: 'invalid-number', message: 'not a number.', value: point,
+        // "1,234" may just as well mean 1234.
+        lossless: point !== null && !/^[+-]?\d{1,3},\d{3}$/.test(value),
+      };
     }
     case 'm': {
       if (/^[+-]?\d+$|^-?\d+(?:\.\d+)?(?:mm|cm|in|pt|pc|pi|%)$|^auto$/.test(value)) return null;
-      const rounded = DECIMAL.test(value) ? String(Math.round(Number(value))) : null;
+      const rounded = NUMBER.test(value) ? String(Math.round(Number(value))) : null;
       return { rule: 'invalid-number', message: rounded ? 'must be a whole number, or have a unit.' : 'not a measure.', value: rounded, lossless: rounded !== null };
     }
     case 'b':
@@ -276,7 +280,7 @@ function checkInteger(e: XmlElement, a: XmlAttribute, value: string, min: number
     }
     return { rule, message: `must be between ${min} and ${max}.`, value: clamp(n), lossless: false };
   }
-  if (DECIMAL.test(value)) {
+  if (NUMBER.test(value)) {
     let n = Number(value);
     if (e.ns === NS.a && a.local === 'sz' && n >= 1 && n < 100) n *= 100;
     const rounded = Math.round(n);

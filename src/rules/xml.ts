@@ -18,11 +18,20 @@ const REPAIRS: Record<XmlProblemCode, [description: string, lossless: boolean]> 
   'stray-end-tag': ['Leave the end tag out.', false],
   truncated: ['Close the open elements. What came after the cut is lost already.', false],
   'malformed-markup': ['Keep what can be read.', false],
+  'misplaced-declaration': ['Leave it out.', true],
+  'unescaped-section-end': ['Escape it.', true],
 };
+
+/** True when reading a part already lost something, which writing it would make final. */
+export const lostSomething = (pkg: OoxmlPackage): boolean =>
+  [...pkg.parts.values()].some((part) => part.xml?.problems.some((p) => p.recovered && !REPAIRS[p.code][1]));
 
 export const wellFormed: Rule = {
   *check(pkg: OoxmlPackage): Iterable<Found> {
     for (const part of [...pkg.parts.values()]) {
+      if (part.damaged) {
+        yield { rule: 'damaged-entry', severity: 'error', part: part.name, message: 'The data of this part is damaged: it does not match its size or checksum.', fix: null };
+      }
       if (part.xmlError !== null) {
         yield { rule: 'unreadable-xml', severity: 'error', part: part.name, message: `This part is not XML: ${part.xmlError}`, fix: null };
         continue;

@@ -35,6 +35,7 @@ export interface Color {
 
 /** Understands the ways people and programs write colours outside Office. */
 export function parseColor(text: string): Color | null {
+  if (text.length > 100) return null;
   const value = text.trim().toLowerCase();
   const named = CSS_COLORS.get(value);
   if (named) return { hex: named };

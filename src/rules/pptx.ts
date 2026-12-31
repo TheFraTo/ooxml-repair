@@ -42,7 +42,7 @@ export const slideIds: Rule = {
     const slides = items(presentation, child(root, 'sldIdLst'), 'sldId');
     const masters = items(presentation, child(root, 'sldMasterIdLst'), 'sldMasterId');
     for (const part of new Set(pkg.targetsOf(pkg.mainPart, 'slideMaster'))) {
-      if (part.xml) masters.push(...items(part, child(part.xml.root, 'sldLayoutIdLst'), 'sldLayoutId'));
+      if (part.xml) for (const item of items(part, child(part.xml.root, 'sldLayoutIdLst'), 'sldLayoutId')) masters.push(item);
     }
     const sections = new Map<string | undefined, XmlElement[]>();
     for (const e of descendants(root)) {
@@ -100,7 +100,7 @@ export const sharedThemes: Rule = {
       if (!relationship || !theme) continue;
       const owner = owners.get(theme);
       if (owner === undefined) { owners.set(theme, master.name); continue; }
-      copied += pkg.sizeOf(theme.name);
+      copied += pkg.sizeOf(theme.name) + pkg.sizeOf(relsNameOf(theme.name));
       yield {
         rule: 'shared-theme', severity: isInert(pkg, master) ? 'warning' : 'error', part: master.name,
         message: `This master uses "${theme.name}", which already belongs to "${owner}".`,
@@ -121,7 +121,8 @@ export const sharedThemes: Rule = {
 };
 
 function isInert(pkg: OoxmlPackage, master: Part): boolean {
-  const list = childElements(pkg.xml(pkg.mainPart)!.root).map((e) => e.local);
+  const presentation = pkg.xml(pkg.mainPart)?.root;
+  const list = presentation ? childElements(presentation).map((e) => e.local) : [];
   return master.xml?.root.local === 'notesMaster' && list.includes('sldIdLst') && list.indexOf('notesMasterIdLst') > list.indexOf('sldIdLst');
 }
 
@@ -192,10 +193,9 @@ export const raggedTables: Rule = {
           fix: !reasonable ? null : {
             description: 'Add empty cells and columns until they match.', lossless: true,
             apply: () => {
-              for (let n = columns.length; n < width; n++) {
-                const last = childElements(grid).at(-1);
-                insertChild(grid, elementIn(grid, NS.a, 'gridCol', { w: (last && get(last, 'w')) ?? '914400' }));
-              }
+              const last = get(columns.at(-1), 'w') ?? '';
+              const w = /^\d{1,10}$/.test(last) ? last : '914400';
+              for (let n = columns.length; n < width; n++) insertChild(grid, elementIn(grid, NS.a, 'gridCol', { w }));
               rows.forEach((row, i) => {
                 for (let n = counts[i]!; n < width; n++) {
                   const make = (local: string, children: XmlElement[] = []): XmlElement => elementIn(row, NS.a, local, {}, children);

@@ -6,7 +6,7 @@ import {
 import { attributeIsOptional, SCHEMA } from '../schema.js';
 import type { Format } from '../types.js';
 import {
-  childElements, descendants, get, removeAttribute, removeNode, setAttribute,
+  attribute, child, childElements, descendants, get, removeAttribute, removeNode, setAttribute,
   type XmlAttribute, type XmlElement,
 } from '../xml.js';
 
@@ -18,7 +18,13 @@ const MAIN_TYPES: Record<Format, string> = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml',
 };
 
-const BINARY_TYPES: Record<string, string> = {
+const MACRO_TYPES: Record<Format, string> = {
+  docx: 'application/vnd.ms-word.document.macroEnabled.main+xml',
+  xlsx: 'application/vnd.ms-excel.sheet.macroEnabled.main+xml',
+  pptx: 'application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml',
+};
+
+const BINARY_TYPES: ReadonlyMap<string, string> = new Map(Object.entries({
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', jpe: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp',
   tif: 'image/tiff', tiff: 'image/tiff', svg: 'image/svg+xml', webp: 'image/webp', emf: 'image/x-emf', wmf: 'image/x-wmf', ico: 'image/x-icon',
   vml: 'application/vnd.openxmlformats-officedocument.vmlDrawing', bin: 'application/vnd.openxmlformats-officedocument.oleObject',
@@ -28,23 +34,35 @@ const BINARY_TYPES: Record<string, string> = {
   mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', avi: 'video/x-msvideo', wmv: 'video/x-ms-wmv',
   odttf: 'application/vnd.openxmlformats-officedocument.obfuscatedFont', fntdata: 'application/x-fontdata',
   rtf: 'application/rtf', html: 'text/html', htm: 'text/html', txt: 'text/plain', json: 'application/json',
+}));
+
+/**
+ * The standard relationship types by their last word alone, since Strict files
+ * write the rest in another way. Those of Microsoft in full: some end in a word
+ * of the standard, such as "comments", and mean something else.
+ */
+const keyOf = (type: string): string => {
+  const at = type.lastIndexOf('/');
+  const base = type.slice(0, at);
+  return base === NS.r || base === R_STRICT ? type.slice(at + 1) : type;
 };
 
-const typesByKind = new Map<string, Set<string>>();
+const typesByKey = new Map<string, Set<string>>();
 for (const [type, contentType] of SCHEMA.parts) {
-  if (!contentType.endsWith('+xml')) continue;
-  const kind = type.slice(type.lastIndexOf('/') + 1);
-  if (!typesByKind.has(kind)) typesByKind.set(kind, new Set());
-  typesByKind.get(kind)!.add(contentType);
+  if (!contentType.startsWith('application/vnd.')) continue;
+  const key = keyOf(type);
+  if (!typesByKey.has(key)) typesByKey.set(key, new Set());
+  typesByKey.get(key)!.add(contentType);
 }
-typesByKind.delete('officeDocument');
-typesByKind.set('core-properties', new Set(['application/vnd.openxmlformats-package.core-properties+xml']));
+typesByKey.delete('officeDocument');
+typesByKey.set('http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties',
+  new Set(['application/vnd.openxmlformats-package.core-properties+xml']));
 
 const FAMILY: Record<Format, string> = { docx: '.wordprocessingml.', xlsx: '.spreadsheetml.', pptx: '.presentationml.' };
 
 /** The one content type that parts of a kind can have. Some kinds, such as "styles", differ between applications. */
-function typeOfKind(kind: string, format: Format): string | undefined {
-  const all = [...(typesByKind.get(kind) ?? [])];
+function typeOfKind(key: string, format: Format): string | undefined {
+  const all = [...(typesByKey.get(key) ?? [])];
   const own = all.length > 1 ? all.filter((t) => t.includes(FAMILY[format])) : all;
   return own.length === 1 ? own[0] : undefined;
 }
@@ -54,14 +72,17 @@ function expectedTypes(pkg: OoxmlPackage): Map<Part, string> {
   const expected = new Map<Part, string>();
   const add = (source: string): void => {
     for (const r of pkg.relationships(source)) {
-      const type = typeOfKind(r.kind, pkg.format);
+      const type = typeOfKind(keyOf(r.type), pkg.format);
       const part = pkg.findTarget(r.resolved);
       if (part && type && !expected.has(part)) expected.set(part, type);
     }
   };
   for (const { source } of pkg.relationshipParts()) add(source);
   const main = pkg.get(pkg.mainPart);
-  if (main) expected.set(main, MAIN_TYPES[pkg.format]);
+  if (main) {
+    const hasMacros = pkg.relationships(main.name).some((r) => r.kind === 'vbaProject' && pkg.findTarget(r.resolved));
+    expected.set(main, (hasMacros ? MACRO_TYPES : MAIN_TYPES)[pkg.format]);
+  }
   return expected;
 }
 
@@ -106,7 +127,7 @@ export const contentTypes: Rule = {
       const wanted = expected.get(part);
       if (type === undefined) {
         const isRels = extension === 'rels';
-        const guess = isRels ? OoxmlPackage.RELS_TYPE : wanted ?? BINARY_TYPES[extension] ?? (extension === 'xml' ? 'application/xml' : 'application/octet-stream');
+        const guess = isRels ? OoxmlPackage.RELS_TYPE : wanted ?? BINARY_TYPES.get(extension) ?? (extension === 'xml' ? 'application/xml' : 'application/octet-stream');
         const byExtension = wanted === undefined && extension !== '';
         if (byExtension && added.has(extension)) continue;
         if (byExtension) added.add(extension);
@@ -117,7 +138,7 @@ export const contentTypes: Rule = {
             apply: () => (byExtension ? pkg.setDefaultType(extension, guess) : pkg.setContentType(part.name, guess)),
           },
         };
-      } else if (wanted !== undefined && type !== wanted && (part.name !== pkg.mainPart || !/\.main\+xml$/i.test(type))) {
+      } else if (wanted?.endsWith('+xml') && type !== wanted && (part.name !== pkg.mainPart || !/\.main\+xml$/i.test(type))) {
         yield {
           rule: 'wrong-content-type', severity: wanted.startsWith('application/vnd.ms-') ? 'warning' : 'error', part: part.name, message: `The part is declared as "${type}".`,
           fix: { description: `Declare it as ${wanted}.`, lossless: true, apply: () => pkg.setContentType(part.name, wanted) },
@@ -178,7 +199,10 @@ export const relationshipSyntax: Rule = {
       const list = pkg.relationships(source);
       const ids = new Set(list.map((r) => r.id));
       const numbering = new Numbering();
-      const freeId = (): string => `rId${numbering.free((n) => !ids.has(`rId${n}`), 1)}`;
+      let uses: ReturnType<typeof references> | undefined;
+      const usesOf = (id: string): { a: XmlAttribute }[] => (uses ??= references(pkg.xml(source)?.root)).get(id) ?? [];
+      // An id that is used but not defined is not free either: it would start to mean something else.
+      const freeId = (): string => `rId${numbering.free((n) => !ids.has(`rId${n}`) && usesOf(`rId${n}`).length === 0, 1)}`;
       for (const r of list) {
         const base = { severity: 'error' as const, part: rels.name, node: r.element };
         const first = seen.get(r.id);
@@ -201,7 +225,7 @@ export const relationshipSyntax: Rule = {
                 setAttribute(r.element, 'Id', id);
                 rels.dirty = true;
                 if (r.id === '') return;
-                for (const { a } of references(pkg.xml(source)?.root).get(r.id) ?? []) a.value = id;
+                for (const { a } of usesOf(r.id)) a.value = id;
                 pkg.touch(source);
               },
             },
@@ -235,10 +259,10 @@ export const relationshipSyntax: Rule = {
 };
 
 /** What an element that uses a relationship points to. */
-const EXPECTED_KIND: Record<string, string> = {
+const EXPECTED_KIND: ReadonlyMap<string, string> = new Map(Object.entries({
   sldId: 'slide', sldMasterId: 'slideMaster', sldLayoutId: 'slideLayout', notesMasterId: 'notesMaster', handoutMasterId: 'handoutMaster',
   sheet: 'worksheet', headerReference: 'header', footerReference: 'footer', drawing: 'drawing', tablePart: 'table', chart: 'chart',
-};
+}));
 const REMOVABLE = new Set([
   'sldId', 'sldLayoutId', 'notesMasterId', 'handoutMasterId', 'sheet', 'headerReference', 'footerReference', 'hyperlink', 'drawing',
   'legacyDrawing', 'legacyDrawingHF', 'picture', 'tablePart', 'pivotCache', 'externalReference', 'control', 'oleObject', 'altChunk',
@@ -247,19 +271,58 @@ const REMOVABLE = new Set([
 ]);
 const FRAMES = new Set(['graphicFrame', 'drawing', 'twoCellAnchor', 'oneCellAnchor', 'absoluteAnchor']);
 
+/** True when the workbook has a sheet that can be found. */
+const hasSheet = (pkg: OoxmlPackage): boolean => {
+  const found = new Set(pkg.relationships(pkg.mainPart).filter((r) => pkg.findTarget(r.resolved)).map((r) => r.id));
+  const sheets = child(pkg.xml(pkg.mainPart)?.root, 'sheets');
+  return Boolean(sheets) && childElements(sheets!).some((s) => s.attrs.some((a) => isRelationshipAttribute(a) && found.has(a.value)));
+};
+
+/** The sheets as they were before some of them were removed: other elements count them. */
+const sheetsBefore = new WeakMap<OoxmlPackage, { list: XmlElement; sheets: XmlElement[] }>();
+function rememberSheets(pkg: OoxmlPackage, list: XmlElement): void {
+  if (!sheetsBefore.has(pkg)) sheetsBefore.set(pkg, { list, sheets: childElements(list) });
+}
+
+/** Makes what refers to a sheet by its position follow, after sheets were removed. */
+function renumberSheets(pkg: OoxmlPackage): void {
+  const before = sheetsBefore.get(pkg);
+  const root = pkg.xml(pkg.mainPart)?.root;
+  if (!before || !root) return;
+  sheetsBefore.delete(pkg);
+  const now = new Map(childElements(before.list).map((s, i) => [s, String(i)]));
+  const follow = (e: XmlElement, name: string): boolean => {
+    const a = attribute(e, name);
+    if (!a) return true;
+    const place = now.get(before.sheets[Number(a.value)]!);
+    if (place !== undefined) a.value = place;
+    return place !== undefined;
+  };
+  const names = child(root, 'definedNames');
+  if (names) names.children = names.children.filter((e) => e.type !== 'element' || follow(e, 'localSheetId'));
+  for (const view of childElements(child(root, 'bookViews') ?? root)) {
+    if (view.local !== 'workbookView') continue;
+    for (const name of ['firstSheet', 'activeTab']) if (!follow(view, name)) removeAttribute(view, attribute(view, name)!);
+  }
+}
+
 /** How to get rid of a use of a relationship that does not exist. Null when that would break the document. */
-function dropReference(e: XmlElement, a: XmlAttribute): { description: string; apply(): void } | null {
+function dropReference(pkg: OoxmlPackage, e: XmlElement, a: XmlAttribute, sheetsLeft: boolean): { description: string; apply(): void } | null {
   if (e.local === 'hyperlink' && (e.ns === NS.w || get(e, 'location') !== undefined)) {
     return { description: 'Keep the text and remove the link.', apply: () => removeAttribute(e, a) };
   }
   if (e.local === 'blip' || e.local === 'imagedata') return { description: 'Leave the picture empty.', apply: () => removeAttribute(e, a) };
-  if (e.local === 'svgBlip') return { description: 'Use the fallback picture.', apply: () => removeNode(e.parent ?? e) };
-  if (e.local === 'sheet' && childElements(e.parent!).length < 2) return null;
+  if (!e.parent) return null; // Without its root, a part is nothing.
+  if (e.local === 'svgBlip') return { description: 'Use the fallback picture.', apply: () => removeNode(e.parent!) };
+  if (e.local === 'sheet') {
+    // A workbook needs one sheet at least.
+    return sheetsLeft ? { description: 'Remove the sheet from the workbook.', apply: () => { rememberSheets(pkg, e.parent!); removeNode(e); } } : null;
+  }
   if (e.local === 'chart' || e.local === 'relIds') {
     let frame: XmlElement | null = e;
     while (frame && !FRAMES.has(frame.local)) frame = frame.parent;
     if (frame?.parent?.local.endsWith('Anchor')) frame = frame.parent;
-    return frame ? { description: 'Remove the empty frame.', apply: () => removeNode(frame) } : null;
+    return frame?.parent ? { description: 'Remove the empty frame.', apply: () => removeNode(frame!) } : null;
   }
   if (REMOVABLE.has(e.local)) return { description: `Remove the ${e.local} element.`, apply: () => removeNode(e) };
   if (attributeIsOptional(e, a)) return { description: 'Remove the attribute.', apply: () => removeAttribute(e, a) };
@@ -272,12 +335,16 @@ function findIntended(pkg: OoxmlPackage, byName: Map<string, Part[]>, source: st
   if (fromRoot) return fromRoot;
   const name = baseName(r.target.replaceAll('\\', '/')).toLowerCase();
   if (name === '') return null;
-  const same = (byName.get(name) ?? []).filter((p) => p.name !== source);
+  // The glossary of a Word document is a document of its own, with its own styles and notes.
+  const inGlossary = (path: string): boolean => /(?:^|\/)glossary\//i.test(path);
+  const same = (byName.get(name) ?? []).filter((p) => p.name !== source && inGlossary(p.name) === inGlossary(source));
   return same.length === 1 ? same[0]! : null;
 }
 
 export const relationshipTargets: Rule = {
+  finish: renumberSheets,
   *check(pkg) {
+    const sheetsLeft = hasSheet(pkg);
     const byName = new Map<string, Part[]>();
     for (const part of pkg.parts.values()) {
       const name = baseName(part.name).toLowerCase();
@@ -309,7 +376,7 @@ export const relationshipTargets: Rule = {
           continue;
         }
         const users = uses.get(r.id) ?? [];
-        const drops = users.map(({ e, a }) => dropReference(e, a));
+        const drops = users.map(({ e, a }) => dropReference(pkg, e, a, sheetsLeft));
         if (!readable || drops.includes(null)) {
           yield { ...found, fix: null };
           continue;
@@ -332,17 +399,70 @@ export const relationshipTargets: Rule = {
   },
 };
 
-export const relationshipUses: Rule = {
-  *check(pkg) {
-    const pointedTo = new Set<Part>();
-    for (const { source } of pkg.relationshipParts()) {
-      for (const r of pkg.relationships(source)) {
-        const part = pkg.findTarget(r.resolved);
-        if (part) pointedTo.add(part);
-      }
+function partsPointedTo(pkg: OoxmlPackage): Set<Part> {
+  const pointedTo = new Set<Part>();
+  for (const { source } of pkg.relationshipParts()) {
+    for (const r of pkg.relationships(source)) {
+      const part = pkg.findTarget(r.resolved);
+      if (part) pointedTo.add(part);
     }
+  }
+  return pointedTo;
+}
+
+/** Parts the main part is lost without, and that no element of it names: the root element of each kind. */
+const IMPLICIT: Record<Format, [kind: string, root: string][]> = {
+  docx: [['styles', 'styles'], ['numbering', 'numbering'], ['footnotes', 'footnotes'], ['endnotes', 'endnotes'], ['comments', 'comments']],
+  xlsx: [['sharedStrings', 'sst'], ['styles', 'styleSheet']],
+  pptx: [],
+};
+
+/** The part of such a kind, when the package holds just one and nothing points to it. */
+export function lostPart(pkg: OoxmlPackage, kind: string, pointedTo = partsPointedTo(pkg)): Part | undefined {
+  const main = pkg.get(pkg.mainPart);
+  const local = IMPLICIT[pkg.format].find(([k]) => k === kind)?.[1];
+  if (!main?.xml || local === undefined || pkg.relationships(main.name).some((r) => r.kind === kind)) return undefined;
+  const { ns } = main.xml.root;
+  const folder = main.name.slice(0, -baseName(main.name).length);
+  const lost = [...pkg.parts.values()].filter((p) => p.xml?.root.local === local && p.xml.root.ns === ns && p.name === folder + baseName(p.name) && !pointedTo.has(p));
+  return lost.length === 1 ? lost[0] : undefined;
+}
+
+export const implicitParts: Rule = {
+  *check(pkg) {
+    const pointedTo = partsPointedTo(pkg);
+    for (const [kind] of IMPLICIT[pkg.format]) {
+      const part = lostPart(pkg, kind, pointedTo);
+      if (!part) continue;
+      yield {
+        rule: 'missing-relationship', severity: 'error', part: part.name, message: `Nothing points to this part, so its ${kind} are not used.`,
+        fix: { description: `Add a relationship from "${pkg.mainPart}".`, lossless: true, apply: () => { pkg.addRelationship(pkg.mainPart, kind, part.name); } },
+      };
+    }
+  },
+};
+
+export const relationshipUses: Rule = {
+  finish: renumberSheets,
+  *check(pkg) {
+    const sheetsLeft = hasSheet(pkg);
+    const pointedTo = partsPointedTo(pkg);
     const declared = pkg.overrideElements();
     const declaredType = (p: Part): string | undefined => get(declared.get(`/${p.name.toLowerCase()}`), 'ContentType');
+    // Parts that nothing points to, by kind. Looked up once, for all the parts that miss one.
+    const orphans = new Map<string, string[]>();
+    const byName = (a: string, b: string): number => a.localeCompare(b, 'en', { numeric: true });
+    const orphansOf = (kind: string): string[] => {
+      let names = orphans.get(kind);
+      if (!names) {
+        const type = typeOfKind(kind, pkg.format);
+        names = [...pkg.parts.values()]
+          .filter((p) => !pointedTo.has(p) && p.xml && (partKind(p.name) === kind || (type !== undefined && declaredType(p) === type)))
+          .map((p) => p.name).sort(byName).map((name) => `part:${name}`);
+        orphans.set(kind, names);
+      }
+      return names;
+    };
     for (const { part, root } of pkg.documents()) {
       const uses = references(root);
       if (uses.size === 0) continue;
@@ -352,17 +472,12 @@ export const relationshipUses: Rule = {
       if (dangling.length === 0) continue;
 
       // If one slide has a wrong id and one slide is left without a user, they belong together.
-      const wantedKind = (id: string): string | undefined => EXPECTED_KIND[uses.get(id)![0]!.e.local];
+      const wantedKind = (id: string): string | undefined => EXPECTED_KIND.get(uses.get(id)![0]!.e.local);
       const candidates = new Map<string, string[]>();
-      const byName = (a: string, b: string): number => a.localeCompare(b, 'en', { numeric: true });
       for (const kind of new Set(dangling.map(([id]) => wantedKind(id)))) {
         if (!kind) continue;
         const unused = list.filter((r) => r.kind === kind && !uses.has(r.id) && pkg.findTarget(r.resolved)).map((r) => r.id);
-        const type = typeOfKind(kind, pkg.format);
-        const orphans = [...pkg.parts.values()]
-          .filter((p) => !pointedTo.has(p) && p.xml && (partKind(p.name) === kind || (type !== undefined && declaredType(p) === type)))
-          .map((p) => p.name).sort(byName).map((name) => `part:${name}`);
-        candidates.set(kind, unused.length > 0 ? unused : orphans);
+        candidates.set(kind, unused.length > 0 ? unused : orphansOf(kind));
       }
       const perKind = new Map<string, number>();
       for (const [id] of dangling) {
@@ -398,7 +513,7 @@ export const relationshipUses: Rule = {
           };
           continue;
         }
-        const drops = users.map((u) => dropReference(u.e, u.a));
+        const drops = users.map((u) => dropReference(pkg, u.e, u.a, sheetsLeft));
         yield {
           ...found,
           fix: drops.includes(null) ? null : {

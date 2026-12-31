@@ -134,6 +134,13 @@ describe('fix', () => {
     expect(await readFile(bad)).toEqual(Buffer.from(badBytes));
   });
 
+  test.runIf(process.platform === 'win32')('a hidden stream of the original is no place to write', async () => {
+    const { code, err } = await run('fix', bad, '-o', `${bad}:hidden`);
+    expect(code).toBe(2);
+    expect(err).toContain('not a file name');
+    await expect(readFile(`${bad}:hidden`)).rejects.toThrow();
+  });
+
   test('what cannot be repaired fails without writing', async () => {
     await writeFile(bad, 'hello');
     const { code, out } = await run('fix', bad);
