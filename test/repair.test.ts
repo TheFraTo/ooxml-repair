@@ -90,6 +90,9 @@ const CASES: Case[] = [
   { name: 'Latin-1 bytes in a UTF-8 part', from: 'python-docx.docx', rule: 'wrong-encoding', lossless: true,
     edit: (f) => { f[DOC] = Buffer.from(str(f, DOC).replace('Plain', 'Été'), 'latin1'); },
     check: (f) => expect(str(f, DOC)).toContain('Été, ') },
+  { name: 'an XML declaration with a broken encoding', from: 'python-docx.docx', rule: 'wrong-encoding', lossless: true,
+    edit: (f) => swap(f, DOC, /^<\?xml[^>]*>/, '<?xml version="1.0" encoding="x\'?>'),
+    check: (f) => expect(str(f, DOC)).toMatch(/^<\?xml version="1.0" encoding="UTF-8"/) },
   { name: 'mc:Ignorable naming an undeclared prefix', from: 'docx.docx', rule: 'undeclared-ignorable', lossless: true,
     edit: (f) => swap(f, DOC, / xmlns:w14="[^"]*"/, ''),
     check: (f) => expect(str(f, DOC)).toContain('xmlns:w14=') },
@@ -197,8 +200,11 @@ const CASES: Case[] = [
     edit: (f) => swap(f, SHEET, /<mergeCells.*<\/mergeCells>/, '<mergeCells count="0"/>'),
     check: (f) => expect(str(f, SHEET)).not.toContain('mergeCells') },
   { name: 'a table column that does not match its header cell', from: 'openpyxl.xlsx', rule: 'table-header-mismatch', lossless: true,
-    edit: (f) => swap(f, 'xl/tables/table1.xml', 'name="Units"', 'name="Quantity"'),
-    check: (f) => expect(str(f, 'xl/tables/table1.xml')).toContain('name="Units"') },
+    edit: (f) => { swap(f, 'xl/tables/table1.xml', 'name="Units"', 'name="Quantity"'); swap(f, SHEET, /<f>SUM\([^<]*/, '<f>SUM(Table1[Quantity])'); },
+    check: (f) => { expect(str(f, 'xl/tables/table1.xml')).toContain('name="Units"'); expect(str(f, SHEET)).toContain('Table1[Units]'); } },
+  { name: 'a table over an empty header row', from: 'openpyxl.xlsx', rule: 'table-header-mismatch', lossless: true,
+    edit: (f) => swap(f, SHEET, /<row r="1".*?<\/row>/s, ''),
+    check: (f) => expect(str(f, SHEET)).toMatch(/<sheetData><row r="1"><c r="A1" t="inlineStr">.*<c r="B1".*<c r="C1".*<row r="2"/s) },
   { name: 'two tables with one id and one name', from: 'openpyxl.xlsx', rule: 'duplicate-table', lossless: true,
     edit: (f) => {
       f['xl/tables/table2.xml'] = str(f, 'xl/tables/table1.xml').replace('ref="A1:C4"', 'ref="A10:C11"').replace('<autoFilter ref="A1:C4"', '<autoFilter ref="A10:C11"');

@@ -422,7 +422,7 @@ export class OoxmlPackage {
     const sources: ZipSource[] = [];
     for (const part of this.parts.values()) {
       if (part.xml && (part.dirty || !part.entry)) {
-        const prolog = part.xml.prolog.replace(/^(<\?xml[^>]*?encoding\s*=\s*)(["'])[^"']*\2/, '$1"UTF-8"');
+        const prolog = part.xml.prolog.replace(/^<\?xml\s[^]*?\?>\s*/, DECLARATION);
         sources.push({ name: part.name, data: Buffer.from(serializeXml({ ...part.xml, prolog })) });
       } else sources.push({ ...part.entry!, name: part.name });
     }
