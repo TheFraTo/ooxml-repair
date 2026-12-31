@@ -2,7 +2,7 @@
 
 This project follows [Semantic Versioning](https://semver.org). New rules can appear in minor versions, so a file that passed may get new findings.
 
-## Unreleased
+## 0.1.0
 
 First version.
 
