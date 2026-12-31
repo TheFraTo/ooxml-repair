@@ -1,0 +1,71 @@
+{
+  "name": "ooxml-repair",
+  "version": "0.1.0",
+  "description": "Check and repair .docx, .xlsx and .pptx files that make Office say \"we found a problem with some content\". No .NET, no Office, no dependencies.",
+  "license": "MIT",
+  "author": "TheFraTo (https://github.com/TheFraTo)",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "ooxml-repair": "dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "sideEffects": ["./dist/bin.js"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TheFraTo/ooxml-repair.git"
+  },
+  "bugs": "https://github.com/TheFraTo/ooxml-repair/issues",
+  "homepage": "https://github.com/TheFraTo/ooxml-repair#readme",
+  "keywords": [
+    "ooxml",
+    "docx",
+    "xlsx",
+    "pptx",
+    "repair",
+    "validate",
+    "validator",
+    "corrupt",
+    "office",
+    "word",
+    "excel",
+    "powerpoint",
+    "openxml",
+    "ai-agents",
+    "llm",
+    "cli"
+  ],
+  "scripts": {
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run build && npm test",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@xarsh/ooxml-validator": "^0.4.0",
+    "docx": "^9.23.0",
+    "exceljs": "^4.4.0",
+    "pptxgenjs": "^4.0.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
